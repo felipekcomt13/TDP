@@ -603,6 +603,27 @@ const KioscoAdmin = () => {
     }
   };
 
+  // Una venta está verificada cuando todos sus pagos lo están
+  const ventaVerificada = (venta) => {
+    const pagos = pagosPorTicket.get(venta.ticket_id);
+    return !!pagos && pagos.length > 0 && pagos.every(p => p.verificado);
+  };
+
+  // Tocar la card marca o desmarca todos los pagos de la venta
+  const toggleVerificacionVenta = async (venta) => {
+    const marcar = !ventaVerificada(venta);
+    const pagos = pagosPorTicket.get(venta.ticket_id) || [{ tipo_pago: venta.tipo_pago }];
+    try {
+      for (const pago of pagos) {
+        if (!METODOS_PAGO.some(m => m.id === pago.tipo_pago)) continue;
+        if (!!pago.verificado === marcar) continue;
+        await verificarPago(venta.id, pago.tipo_pago, marcar);
+      }
+    } catch (err) {
+      mostrarMensaje(err.message || 'No se pudo actualizar la verificación', 'error');
+    }
+  };
+
   const formatearFechaHora = (fechaStr) => {
     const fecha = new Date(fechaStr);
     return fecha.toLocaleString('es-PE', {
@@ -1194,7 +1215,17 @@ const KioscoAdmin = () => {
 
               if (entrada.tipo === 'venta') {
                 return (
-                  <div key={entrada.id} className="flex items-center justify-between p-3 bg-white rounded-xl border border-gray-100">
+                  <div
+                    key={entrada.id}
+                    onClick={modoVerificar ? () => toggleVerificacionVenta(d) : undefined}
+                    className={`flex items-center justify-between p-3 rounded-xl border transition-colors ${
+                      modoVerificar ? 'cursor-pointer ' : ''
+                    }${
+                      modoVerificar && ventaVerificada(d)
+                        ? 'bg-emerald-50 border-emerald-300'
+                        : `bg-white border-gray-100${modoVerificar ? ' hover:border-emerald-300' : ''}`
+                    }`}
+                  >
                     <div className="flex-1 min-w-0">
                       <h3 className="font-semibold text-gray-900 text-sm truncate">{d.nombre_producto}</h3>
                       <div className="flex flex-wrap items-center gap-2 mt-1">
@@ -1227,7 +1258,7 @@ const KioscoAdmin = () => {
                             <button
                               key={pago.id || pago.tipo_pago}
                               type="button"
-                              onClick={() => toggleVerificacionPago(d, pago)}
+                              onClick={(e) => { e.stopPropagation(); toggleVerificacionPago(d, pago); }}
                               aria-pressed={!!pago.verificado}
                               title={pago.verificado ? 'Verificado. Toca para desmarcar' : 'Toca para marcar como verificado'}
                               className={`px-2 py-0.5 text-[11px] font-medium rounded-full border transition-colors ${
@@ -1252,7 +1283,7 @@ const KioscoAdmin = () => {
                       </span>
                       {!empleado && (
                         <button
-                          onClick={() => setVentaEditando(d)}
+                          onClick={(e) => { e.stopPropagation(); setVentaEditando(d); }}
                           title="Editar método de pago"
                           aria-label="Editar método de pago"
                           className="w-8 h-8 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-400 hover:text-gray-700 transition-colors"
@@ -1748,8 +1779,8 @@ const KioscoAdmin = () => {
           </div>
         )}
 
-        {/* Caja del dia - solo admins */}
-        {!empleado && <div className="mb-6">
+        {/* Caja del dia - admin y empleado */}
+        <div className="mb-6">
           <div
             className="bg-gray-900 rounded-xl p-4 cursor-pointer transition-all hover:bg-gray-800"
             onClick={() => setCajaExpandida(!cajaExpandida)}
@@ -1870,17 +1901,19 @@ const KioscoAdmin = () => {
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="text-sm font-semibold text-emerald-600">+ S/ {parseFloat(ingreso.monto).toFixed(2)}</span>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (confirm('Eliminar este ingreso?')) eliminarIngresoCaja(ingreso.id);
-                            }}
-                            className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-red-50 text-gray-400 hover:text-red-500 transition-colors"
-                          >
-                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                            </svg>
-                          </button>
+                          {!empleado && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (confirm('Eliminar este ingreso?')) eliminarIngresoCaja(ingreso.id);
+                              }}
+                              className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-red-50 text-gray-400 hover:text-red-500 transition-colors"
+                            >
+                              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                              </svg>
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -1903,17 +1936,19 @@ const KioscoAdmin = () => {
                         </div>
                         <div className="flex items-center gap-2">
                           <span className="text-sm font-semibold text-red-600">- S/ {parseFloat(egreso.monto).toFixed(2)}</span>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (confirm('Eliminar este egreso?')) eliminarEgresoCaja(egreso.id);
-                            }}
-                            className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-red-50 text-gray-400 hover:text-red-500 transition-colors"
-                          >
-                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                            </svg>
-                          </button>
+                          {!empleado && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (confirm('Eliminar este egreso?')) eliminarEgresoCaja(egreso.id);
+                              }}
+                              className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-red-50 text-gray-400 hover:text-red-500 transition-colors"
+                            >
+                              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                              </svg>
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -1944,7 +1979,7 @@ const KioscoAdmin = () => {
               </div>
             </div>
           )}
-        </div>}
+        </div>
 
         {/* Tabs pill-style */}
         <div className="flex gap-1 bg-gray-100 rounded-full p-1 w-fit mb-8">
