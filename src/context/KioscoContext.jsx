@@ -50,7 +50,7 @@ export const useKiosco = () => {
 };
 
 // Quienes pueden hacer ventas internas: cada nombre se busca completo (todas sus palabras) en el perfil
-const NOMBRES_PERSONAL = ['Carlos Franco', 'Giancarlo Caballero', 'Mirko Sanchez', 'Felipe Kcomt', 'Oscar Fernandez'];
+const NOMBRES_PERSONAL = ['Carlos Franco', 'David Hende', 'Giancarlo Caballero', 'Mirko Sanchez', 'Felipe Kcomt', 'Oscar Fernandez', 'Oscar Sanchez'];
 const sinTildes = (t) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const esPersonalInterno = (nombre = '') => {
   const palabras = sinTildes(nombre).split(/[^a-z0-9]+/);
