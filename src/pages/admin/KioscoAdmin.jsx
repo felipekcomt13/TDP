@@ -11,6 +11,7 @@ import AuditoriaKiosco from '../../components/kiosco/AuditoriaKiosco';
 const formInicial = {
   nombre: '',
   precio: '',
+  precioCompra: '',
   stock: '',
   codigoBarras: '',
   imagenUrl: ''
@@ -102,6 +103,7 @@ const KioscoAdmin = () => {
     setFormData({
       nombre: producto.nombre,
       precio: producto.precio.toString(),
+      precioCompra: producto.precio_compra != null ? producto.precio_compra.toString() : '',
       stock: producto.stock.toString(),
       codigoBarras: producto.codigo_barras || '',
       imagenUrl: producto.imagen_url || ''
@@ -186,6 +188,12 @@ const KioscoAdmin = () => {
       mostrarMensaje('El stock debe ser un numero entero mayor o igual a 0', 'error');
       return;
     }
+    // Opcional: sin precio de compra el producto no se vende al personal
+    const precioCompra = formData.precioCompra === '' ? null : parseFloat(formData.precioCompra);
+    if (precioCompra !== null && (isNaN(precioCompra) || precioCompra < 0)) {
+      mostrarMensaje('El precio de compra debe ser un numero valido mayor o igual a 0', 'error');
+      return;
+    }
 
     setGuardando(true);
     try {
@@ -208,6 +216,7 @@ const KioscoAdmin = () => {
       const datos = {
         nombre: formData.nombre.trim(),
         precio,
+        precioCompra,
         stock,
         codigoBarras: formData.codigoBarras.trim() || null,
         imagenUrl,
@@ -1272,6 +1281,11 @@ const KioscoAdmin = () => {
                             </button>
                           );
                         })}
+                        {d.es_personal && (
+                          <span className="px-2 py-0.5 text-[11px] font-medium rounded-full bg-violet-100 text-violet-700">
+                            Venta interna · {nombreUsuario(d.comprador_id)}
+                          </span>
+                        )}
                         <span className="text-xs text-gray-500">
                           Vendido por <span className="font-medium text-gray-700">{nombreUsuario(d.vendido_por)}</span>
                         </span>
@@ -1423,6 +1437,18 @@ const KioscoAdmin = () => {
                     className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-black/10 focus:border-gray-400 focus:bg-white transition-all"
                   />
                 </div>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-600 mb-2">Precio de compra (S/) <span className="text-gray-400 font-normal">(para compras del personal)</span></label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={formData.precioCompra}
+                  onChange={(e) => setFormData({ ...formData, precioCompra: e.target.value })}
+                  placeholder="Sin precio de compra"
+                  className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-black/10 focus:border-gray-400 focus:bg-white transition-all"
+                />
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-600 mb-2">Codigo de barras <span className="text-gray-400 font-normal">(opcional)</span></label>

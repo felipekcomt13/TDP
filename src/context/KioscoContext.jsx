@@ -49,6 +49,12 @@ export const useKiosco = () => {
   return context;
 };
 
+// Quienes pueden hacer ventas internas (se compara con las palabras del nombre)
+const NOMBRES_PERSONAL = ['tata', 'david', 'giancarlo', 'oscar', 'felipe'];
+const sinTildes = (t) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const esPersonalInterno = (nombre = '') =>
+  sinTildes(nombre).split(/[^a-z0-9]+/).some(w => NOMBRES_PERSONAL.includes(w));
+
 export const KioscoProvider = ({ children }) => {
   const [productos, setProductos] = useState([]);
   const [ventas, setVentas] = useState([]);
@@ -75,6 +81,8 @@ export const KioscoProvider = ({ children }) => {
   movimientosStockRef.current = movimientosStock;
   // id de usuario -> nombre, para mostrar quién vendió o registró cada movimiento
   const [nombresUsuarios, setNombresUsuarios] = useState({});
+  // Empleados y admins: los que pueden hacer compras del personal
+  const [personal, setPersonal] = useState([]);
 
   useEffect(() => {
     cargarProductos();
@@ -171,9 +179,13 @@ export const KioscoProvider = ({ children }) => {
 
   const cargarNombresUsuarios = async () => {
     try {
-      const { data, error } = await supabase.from('profiles').select('id, nombre, email');
+      const { data, error } = await supabase.from('profiles').select('id, nombre, email, role');
       if (error) throw error;
       setNombresUsuarios(Object.fromEntries((data || []).map(p => [p.id, p.nombre || p.email])));
+      setPersonal((data || [])
+        .filter(p => (p.role === 'admin' || p.role === 'empleado') && esPersonalInterno(p.nombre || p.email))
+        .map(p => ({ id: p.id, nombre: p.nombre || p.email }))
+        .sort((a, b) => a.nombre.localeCompare(b.nombre)));
     } catch {
       // Silenciado - RLS deniega para no-admins
     }
@@ -232,6 +244,7 @@ export const KioscoProvider = ({ children }) => {
       .insert([{
         nombre: datos.nombre,
         precio: datos.precio,
+        precio_compra: datos.precioCompra ?? null,
         stock: datos.stock,
         codigo_barras: datos.codigoBarras || null,
         imagen_url: datos.imagenUrl || null,
@@ -254,7 +267,11 @@ export const KioscoProvider = ({ children }) => {
       p_stock: datos.stock,
       p_codigo_barras: datos.codigoBarras || null,
       p_imagen_url: datos.imagenUrl || null,
-      p_activo: datos.activo !== false
+      p_activo: datos.activo !== false,
+      // Quien no manda precio de compra (stock, activar, asignar código) lo conserva
+      p_precio_compra: datos.precioCompra !== undefined
+        ? datos.precioCompra
+        : productos.find(p => p.id === id)?.precio_compra ?? null
     });
 
     if (error) throw error;
@@ -363,6 +380,28 @@ export const KioscoProvider = ({ children }) => {
   // (ver migration-pagos-multiples.sql).
   const registrarVentaLote = async (items, pagos) => {
     const { data, error } = await supabase.rpc('registrar_venta_kiosco_lote', {
+      p_items: items.map(i => ({ producto_id: i.productoId, cantidad: i.cantidad })),
+      p_pagos: pagos.map(p => ({ tipo_pago: p.tipoPago, monto: p.monto }))
+    });
+
+    if (error) throw error;
+
+    if (!data.success) {
+      throw new Error(data.error);
+    }
+
+    await cargarProductos(false);
+    await cargarVentas(false);
+    await cargarPagosVenta();
+    return data;
+  };
+
+  // Compra de un empleado o admin a precio de compra, máximo 2 unidades por
+  // persona al día (ver migration-compras-personal.sql).
+  // compradorId: quien compra; items y pagos como en registrarVentaLote.
+  const registrarCompraPersonal = async (compradorId, items, pagos) => {
+    const { data, error } = await supabase.rpc('registrar_compra_personal_kiosco', {
+      p_comprador_id: compradorId,
       p_items: items.map(i => ({ producto_id: i.productoId, cantidad: i.cantidad })),
       p_pagos: pagos.map(p => ({ tipo_pago: p.tipoPago, monto: p.monto }))
     });
@@ -546,6 +585,8 @@ export const KioscoProvider = ({ children }) => {
     eliminarImagenProducto,
     registrarVenta,
     registrarVentaLote,
+    registrarCompraPersonal,
+    personal,
     editarPagosVenta,
     verificarPago,
     cargarVentas,

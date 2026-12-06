@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback } from 'react';
 import { useKiosco } from '../../context/KioscoContext';
+import { useAuth } from '../../context/AuthContext';
 import { useLectorCodigoBarras } from '../../hooks/useLectorCodigoBarras';
 import { METODOS_PAGO, nombrePago } from '../../constants/metodosPago';
 import ModalCodigoNuevo from './ModalCodigoNuevo';
@@ -28,7 +29,15 @@ const beep = (tipo = 'ok') => {
 };
 
 const ModoVenta = ({ onMensaje }) => {
-  const { productos, registrarVentaLote } = useKiosco();
+  const { productos, personal, registrarVentaLote, registrarCompraPersonal } = useKiosco();
+  const { user } = useAuth();
+
+  // Venta interna: se cobra a precio de compra a quien se elija como comprador
+  // (por defecto, quien tiene la sesión abierta).
+  const [compraPersonal, setCompraPersonal] = useState(false);
+  const [compradorId, setCompradorId] = useState(user?.id || '');
+  const nombreComprador = personal.find(p => p.id === compradorId)?.nombre || 'Yo';
+  const precioDe = (producto) => parseFloat(compraPersonal ? producto.precio_compra : producto.precio);
 
   // Carrito: [{ productoId, cantidad }]. El producto se lee siempre de
   // `productos` (que llega en tiempo real), así precio y stock están al día.
@@ -50,7 +59,7 @@ const ModoVenta = ({ onMensaje }) => {
   const lineas = carrito
     .map(item => ({ ...item, producto: productoPorId.get(item.productoId) }))
     .filter(l => l.producto);
-  const total = lineas.reduce((acc, l) => acc + parseFloat(l.producto.precio) * l.cantidad, 0);
+  const total = lineas.reduce((acc, l) => acc + precioDe(l.producto) * l.cantidad, 0);
   const unidades = lineas.reduce((acc, l) => acc + l.cantidad, 0);
 
   const centimos = (n) => Math.round(n * 100);
@@ -59,7 +68,9 @@ const ModoVenta = ({ onMensaje }) => {
     ? metodosSel.map(id => ({ tipoPago: id, monto: parseFloat(montos[id]) || 0 }))
     : metodosSel.map(id => ({ tipoPago: id, monto: total }));
   const restante = (centimos(total) - pagos.reduce((acc, p) => acc + centimos(p.monto), 0)) / 100;
-  const pagosValidos = pagos.length > 0 && pagos.every(p => p.monto > 0) && restante === 0;
+  // Una compra de personal a S/ 0 no lleva pagos
+  const sinCobro = compraPersonal && total === 0;
+  const pagosValidos = (sinCobro || (pagos.length > 0 && pagos.every(p => p.monto > 0) && restante === 0));
 
   const alternarMetodo = (id) => {
     setMetodosSel(prev => {
@@ -81,6 +92,11 @@ const ModoVenta = ({ onMensaje }) => {
       onMensaje(`${producto.nombre} está inactivo`, 'error');
       return;
     }
+    if (compraPersonal && producto.precio_compra == null) {
+      beep('error');
+      onMensaje(`${producto.nombre} no tiene precio de compra`, 'error');
+      return;
+    }
     const enCarrito = carrito.find(i => i.productoId === producto.id)?.cantidad || 0;
     if (enCarrito + 1 > producto.stock) {
       beep('error');
@@ -93,7 +109,7 @@ const ModoVenta = ({ onMensaje }) => {
       : [...prev, { productoId: producto.id, cantidad: 1 }]);
     setCarritoAbierto(true);
     resaltar(producto.id);
-  }, [carrito, onMensaje]);
+  }, [carrito, onMensaje, compraPersonal]);
 
   const procesarCodigo = useCallback((codigoCrudo) => {
     const codigo = normalizarCodigo(codigoCrudo);
@@ -136,18 +152,29 @@ const ModoVenta = ({ onMensaje }) => {
     setCarritoAbierto(false);
   };
 
+  // Cambiar de modo vacía el carrito: los precios y las reglas son otros
+  const alternarCompraPersonal = () => {
+    if (lineas.length > 0 && !confirm('Se vaciará el carrito actual. ¿Continuar?')) return;
+    vaciarVenta();
+    setCompraPersonal(v => !v);
+    setCompradorId(user?.id || '');
+  };
+
   const cobrar = async () => {
     if (lineas.length === 0 || cobrando || !pagosValidos) return;
     setCobrando(true);
     try {
-      const resultado = await registrarVentaLote(
-        lineas.map(l => ({ productoId: l.productoId, cantidad: l.cantidad })),
-        pagos
-      );
+      const items = lineas.map(l => ({ productoId: l.productoId, cantidad: l.cantidad }));
+      const resultado = compraPersonal
+        ? await registrarCompraPersonal(compradorId, items, sinCobro ? [] : pagos)
+        : await registrarVentaLote(items, pagos);
 
       vaciarVenta();
-      const detallePago = pagos.map(p => `${nombrePago(p.tipoPago)}${variosMetodos ? ` ${formatearSoles(p.monto)}` : ''}`).join(' + ');
-      onMensaje(`Venta registrada: ${unidades} producto${unidades !== 1 ? 's' : ''} — ${formatearSoles(resultado.total)} — ${detallePago}`, 'success');
+      const detallePago = sinCobro
+        ? 'sin cobro'
+        : pagos.map(p => `${nombrePago(p.tipoPago)}${variosMetodos ? ` ${formatearSoles(p.monto)}` : ''}`).join(' + ');
+      const tipo = compraPersonal ? `Venta interna (${nombreComprador})` : 'Venta';
+      onMensaje(`${tipo} registrada: ${unidades} producto${unidades !== 1 ? 's' : ''} — ${formatearSoles(resultado.total)} — ${detallePago}`, 'success');
     } catch (error) {
       beep('error');
       onMensaje('Error: ' + error.message, 'error');
@@ -167,12 +194,52 @@ const ModoVenta = ({ onMensaje }) => {
   const b = busqueda.trim().toLowerCase();
   const resultadosBusqueda = b
     ? productos
-      .filter(p => p.activo && (p.nombre.toLowerCase().includes(b) || (p.codigo_barras || '').includes(b)))
+      .filter(p => p.activo && (!compraPersonal || p.precio_compra != null))
+      .filter(p => p.nombre.toLowerCase().includes(b) || (p.codigo_barras || '').includes(b))
       .slice(0, 8)
     : [];
 
   return (
     <div className="max-w-3xl space-y-4">
+      {/* Compra de personal */}
+      <div className={`rounded-2xl border p-5 ${compraPersonal ? 'border-violet-300 bg-violet-50' : 'border-gray-200 bg-white'}`}>
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-base font-bold text-gray-900">VENTA INTERNA</p>
+            <p className="text-sm text-gray-500">
+              A precio de compra
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={compraPersonal}
+            aria-label="Venta interna"
+            onClick={alternarCompraPersonal}
+            disabled={cobrando}
+            className={`relative shrink-0 inline-flex h-6 w-11 items-center rounded-full transition-colors ${compraPersonal ? 'bg-violet-600' : 'bg-gray-300'}`}
+          >
+            <span className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${compraPersonal ? 'translate-x-5' : 'translate-x-0.5'}`} />
+          </button>
+        </div>
+
+        {compraPersonal && (
+          <div className="mt-4 flex flex-col sm:flex-row sm:items-center gap-3">
+            <select
+              value={compradorId}
+              onChange={(e) => setCompradorId(e.target.value)}
+              disabled={cobrando}
+              className="flex-1 min-w-0 px-4 py-3 bg-white border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-black/10 focus:border-gray-400"
+            >
+              {!personal.some(p => p.id === compradorId) && <option value={compradorId}>Yo</option>}
+              {personal.map(p => (
+                <option key={p.id} value={p.id}>{p.nombre}</option>
+              ))}
+            </select>
+          </div>
+        )}
+      </div>
+
       {/* Estado del lector y código manual */}
       <div className="rounded-2xl border border-gray-200 bg-white p-5">
         <div className="flex items-center gap-3">
@@ -236,7 +303,7 @@ const ModoVenta = ({ onMensaje }) => {
                 )}
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-gray-900 truncate">{p.nombre}</p>
-                  <p className="text-xs text-gray-500">{formatearSoles(p.precio)} · stock {p.stock}</p>
+                  <p className="text-xs text-gray-500">{formatearSoles(precioDe(p))} · stock {p.stock}</p>
                 </div>
               </button>
             ))}
@@ -261,7 +328,9 @@ const ModoVenta = ({ onMensaje }) => {
           <div className="bg-white w-full max-w-2xl max-h-[95vh] flex flex-col rounded-3xl shadow-2xl animate-scaleIn">
             <div className="flex items-center justify-between px-6 pt-6 pb-3">
               <div>
-                <h2 className="text-xl font-bold text-gray-900">Venta en curso</h2>
+                <h2 className="text-xl font-bold text-gray-900">
+                  {compraPersonal ? `Venta interna · ${nombreComprador}` : 'Venta en curso'}
+                </h2>
                 <p className="text-sm text-gray-500">
                   {cobrando ? 'Registrando…' : 'Sigue escaneando para agregar más productos'}
                 </p>
@@ -290,7 +359,7 @@ const ModoVenta = ({ onMensaje }) => {
                   )}
                   <div className="min-w-0 flex-1">
                     <p className="text-base font-bold text-gray-900 truncate">{producto.nombre}</p>
-                    <p className="text-sm text-gray-500">{formatearSoles(producto.precio)} c/u</p>
+                    <p className="text-sm text-gray-500">{formatearSoles(precioDe(producto))} c/u</p>
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -310,7 +379,7 @@ const ModoVenta = ({ onMensaje }) => {
                     </button>
                   </div>
                   <p className="w-24 text-right text-lg font-bold text-gray-900">
-                    {formatearSoles(parseFloat(producto.precio) * cantidad)}
+                    {formatearSoles(precioDe(producto) * cantidad)}
                   </p>
                   <button
                     onClick={() => quitar(productoId)}
@@ -331,7 +400,7 @@ const ModoVenta = ({ onMensaje }) => {
                 <span className="text-5xl font-bold text-gray-900">{formatearSoles(total)}</span>
               </div>
 
-              <div>
+              {!sinCobro && <div>
                 <p className="text-xs text-gray-400 uppercase tracking-wider mb-2">
                   Método de pago <span className="normal-case tracking-normal">(elige uno o varios)</span>
                 </p>
@@ -387,7 +456,7 @@ const ModoVenta = ({ onMensaje }) => {
                     </p>
                   </div>
                 )}
-              </div>
+              </div>}
 
               <div className="flex gap-3">
                 <button
@@ -402,7 +471,11 @@ const ModoVenta = ({ onMensaje }) => {
                   disabled={cobrando || !pagosValidos}
                   className="flex-1 py-4 bg-black text-white text-lg font-bold rounded-xl hover:bg-gray-800 active:scale-[0.98] transition-all disabled:bg-gray-200 disabled:text-gray-400 disabled:cursor-not-allowed"
                 >
-                  {cobrando ? 'Registrando…' : metodosSel.length === 0 ? 'Elige un método de pago' : `Cobrar ${formatearSoles(total)}`}
+                  {cobrando
+                    ? 'Registrando…'
+                    : sinCobro
+                      ? 'Registrar compra'
+                      : metodosSel.length === 0 ? 'Elige un método de pago' : `Cobrar ${formatearSoles(total)}`}
                 </button>
               </div>
             </div>
