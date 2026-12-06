@@ -1,6 +1,5 @@
 import { useState, useRef, useCallback } from 'react';
 import { useKiosco } from '../../context/KioscoContext';
-import { useAuth } from '../../context/AuthContext';
 import { useLectorCodigoBarras } from '../../hooks/useLectorCodigoBarras';
 import { METODOS_PAGO, nombrePago } from '../../constants/metodosPago';
 import ModalCodigoNuevo from './ModalCodigoNuevo';
@@ -30,14 +29,13 @@ const beep = (tipo = 'ok') => {
 
 const ModoVenta = ({ onMensaje }) => {
   const { productos, personal, registrarVentaLote, registrarCompraPersonal } = useKiosco();
-  const { user } = useAuth();
 
-  // Venta interna: se cobra a precio de compra a quien se elija como comprador
-  // (por defecto, quien tiene la sesión abierta).
+  // Venta interna: se activa dentro de la venta en curso y se cobra a precio
+  // de compra a quien se elija en la lista del personal.
   const [compraPersonal, setCompraPersonal] = useState(false);
-  const [compradorId, setCompradorId] = useState(user?.id || '');
-  const nombreComprador = personal.find(p => p.id === compradorId)?.nombre || 'Yo';
-  const precioDe = (producto) => parseFloat(compraPersonal ? producto.precio_compra : producto.precio);
+  const [compradorId, setCompradorId] = useState('');
+  const nombreComprador = personal.find(p => p.id === compradorId)?.nombre || '';
+  const precioDe = (producto) => (compraPersonal ? parseFloat(producto.precio_compra) || 0 : parseFloat(producto.precio));
 
   // Carrito: [{ productoId, cantidad }]. El producto se lee siempre de
   // `productos` (que llega en tiempo real), así precio y stock están al día.
@@ -70,7 +68,9 @@ const ModoVenta = ({ onMensaje }) => {
   const restante = (centimos(total) - pagos.reduce((acc, p) => acc + centimos(p.monto), 0)) / 100;
   // Una compra de personal a S/ 0 no lleva pagos
   const sinCobro = compraPersonal && total === 0;
-  const pagosValidos = (sinCobro || (pagos.length > 0 && pagos.every(p => p.monto > 0) && restante === 0));
+  const sinPrecioCompra = compraPersonal ? lineas.filter(l => l.producto.precio_compra == null) : [];
+  const ventaInternaLista = !compraPersonal || (compradorId !== '' && sinPrecioCompra.length === 0);
+  const pagosValidos = ventaInternaLista && (sinCobro || (pagos.length > 0 && pagos.every(p => p.monto > 0) && restante === 0));
 
   const alternarMetodo = (id) => {
     setMetodosSel(prev => {
@@ -92,11 +92,6 @@ const ModoVenta = ({ onMensaje }) => {
       onMensaje(`${producto.nombre} está inactivo`, 'error');
       return;
     }
-    if (compraPersonal && producto.precio_compra == null) {
-      beep('error');
-      onMensaje(`${producto.nombre} no tiene precio de compra`, 'error');
-      return;
-    }
     const enCarrito = carrito.find(i => i.productoId === producto.id)?.cantidad || 0;
     if (enCarrito + 1 > producto.stock) {
       beep('error');
@@ -109,7 +104,7 @@ const ModoVenta = ({ onMensaje }) => {
       : [...prev, { productoId: producto.id, cantidad: 1 }]);
     setCarritoAbierto(true);
     resaltar(producto.id);
-  }, [carrito, onMensaje, compraPersonal]);
+  }, [carrito, onMensaje]);
 
   const procesarCodigo = useCallback((codigoCrudo) => {
     const codigo = normalizarCodigo(codigoCrudo);
@@ -148,16 +143,18 @@ const ModoVenta = ({ onMensaje }) => {
   const vaciarVenta = () => {
     setMetodosSel([]);
     setMontos({});
+    setCompraPersonal(false);
+    setCompradorId('');
     setCarrito([]);
     setCarritoAbierto(false);
   };
 
-  // Cambiar de modo vacía el carrito: los precios y las reglas son otros
+  // Los montos de pago dependen del total, así que se reinician al cambiar de precios
   const alternarCompraPersonal = () => {
-    if (lineas.length > 0 && !confirm('Se vaciará el carrito actual. ¿Continuar?')) return;
-    vaciarVenta();
     setCompraPersonal(v => !v);
-    setCompradorId(user?.id || '');
+    setCompradorId('');
+    setMetodosSel([]);
+    setMontos({});
   };
 
   const cobrar = async () => {
@@ -194,52 +191,13 @@ const ModoVenta = ({ onMensaje }) => {
   const b = busqueda.trim().toLowerCase();
   const resultadosBusqueda = b
     ? productos
-      .filter(p => p.activo && (!compraPersonal || p.precio_compra != null))
+      .filter(p => p.activo)
       .filter(p => p.nombre.toLowerCase().includes(b) || (p.codigo_barras || '').includes(b))
       .slice(0, 8)
     : [];
 
   return (
     <div className="max-w-3xl space-y-4">
-      {/* Compra de personal */}
-      <div className={`rounded-2xl border p-5 ${compraPersonal ? 'border-violet-300 bg-violet-50' : 'border-gray-200 bg-white'}`}>
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-base font-bold text-gray-900">VENTA INTERNA</p>
-            <p className="text-sm text-gray-500">
-              A precio de compra
-            </p>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={compraPersonal}
-            aria-label="Venta interna"
-            onClick={alternarCompraPersonal}
-            disabled={cobrando}
-            className={`relative shrink-0 inline-flex h-6 w-11 items-center rounded-full transition-colors ${compraPersonal ? 'bg-violet-600' : 'bg-gray-300'}`}
-          >
-            <span className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${compraPersonal ? 'translate-x-5' : 'translate-x-0.5'}`} />
-          </button>
-        </div>
-
-        {compraPersonal && (
-          <div className="mt-4 flex flex-col sm:flex-row sm:items-center gap-3">
-            <select
-              value={compradorId}
-              onChange={(e) => setCompradorId(e.target.value)}
-              disabled={cobrando}
-              className="flex-1 min-w-0 px-4 py-3 bg-white border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-black/10 focus:border-gray-400"
-            >
-              {!personal.some(p => p.id === compradorId) && <option value={compradorId}>Yo</option>}
-              {personal.map(p => (
-                <option key={p.id} value={p.id}>{p.nombre}</option>
-              ))}
-            </select>
-          </div>
-        )}
-      </div>
-
       {/* Estado del lector y código manual */}
       <div className="rounded-2xl border border-gray-200 bg-white p-5">
         <div className="flex items-center gap-3">
@@ -329,7 +287,7 @@ const ModoVenta = ({ onMensaje }) => {
             <div className="flex items-center justify-between px-6 pt-6 pb-3">
               <div>
                 <h2 className="text-xl font-bold text-gray-900">
-                  {compraPersonal ? `Venta interna · ${nombreComprador}` : 'Venta en curso'}
+                  {compraPersonal ? `Venta interna${nombreComprador ? ` · ${nombreComprador}` : ''}` : 'Venta en curso'}
                 </h2>
                 <p className="text-sm text-gray-500">
                   {cobrando ? 'Registrando…' : 'Sigue escaneando para agregar más productos'}
@@ -398,6 +356,47 @@ const ModoVenta = ({ onMensaje }) => {
                   Total · {unidades} producto{unidades !== 1 ? 's' : ''}
                 </span>
                 <span className="text-5xl font-bold text-gray-900">{formatearSoles(total)}</span>
+              </div>
+
+              <div className={`rounded-xl border p-4 ${compraPersonal ? 'border-violet-300 bg-violet-50' : 'border-gray-200 bg-white'}`}>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-gray-900 uppercase tracking-wide">Venta interna</p>
+                    <p className="text-xs text-gray-500">A precio de compra, para el personal</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={compraPersonal}
+                    aria-label="Venta interna"
+                    onClick={alternarCompraPersonal}
+                    disabled={cobrando}
+                    className={`relative shrink-0 inline-flex h-6 w-11 items-center rounded-full transition-colors ${compraPersonal ? 'bg-violet-600' : 'bg-gray-300'}`}
+                  >
+                    <span className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${compraPersonal ? 'translate-x-5' : 'translate-x-0.5'}`} />
+                  </button>
+                </div>
+
+                {compraPersonal && (
+                  <div className="mt-3 space-y-2">
+                    <select
+                      value={compradorId}
+                      onChange={(e) => setCompradorId(e.target.value)}
+                      disabled={cobrando}
+                      className="w-full px-4 py-3 bg-white border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-black/10 focus:border-gray-400"
+                    >
+                      <option value="">Elige al empleado…</option>
+                      {personal.map(p => (
+                        <option key={p.id} value={p.id}>{p.nombre}</option>
+                      ))}
+                    </select>
+                    {sinPrecioCompra.length > 0 && (
+                      <p className="text-sm font-medium text-red-600">
+                        Sin precio de compra: {sinPrecioCompra.map(l => l.producto.nombre).join(', ')}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
 
               {!sinCobro && <div>

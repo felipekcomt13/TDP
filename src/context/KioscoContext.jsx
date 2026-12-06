@@ -49,11 +49,13 @@ export const useKiosco = () => {
   return context;
 };
 
-// Quienes pueden hacer ventas internas (se compara con las palabras del nombre)
-const NOMBRES_PERSONAL = ['tata', 'david', 'giancarlo', 'oscar', 'felipe'];
+// Quienes pueden hacer ventas internas: cada nombre se busca completo (todas sus palabras) en el perfil
+const NOMBRES_PERSONAL = ['Carlos Franco', 'Giancarlo Caballero', 'Mirko Sanchez', 'Felipe Kcomt', 'Oscar Fernandez'];
 const sinTildes = (t) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
-const esPersonalInterno = (nombre = '') =>
-  sinTildes(nombre).split(/[^a-z0-9]+/).some(w => NOMBRES_PERSONAL.includes(w));
+const esPersonalInterno = (nombre = '') => {
+  const palabras = sinTildes(nombre).split(/[^a-z0-9]+/);
+  return NOMBRES_PERSONAL.some(n => sinTildes(n).split(' ').every(w => palabras.includes(w)));
+};
 
 export const KioscoProvider = ({ children }) => {
   const [productos, setProductos] = useState([]);
